@@ -1,0 +1,11 @@
+[central]
+host=central.invalid
+
+[sapl]
+host=sapl.invalid
+# destino=sapl.invalid
+
+[ensaio]
+id=0
+nome=
+usuario=

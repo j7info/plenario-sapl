@@ -1,0 +1,20 @@
+[Unit]
+Description=Plenário - Terminal de votação de treinamento
+After=systemd-user-sessions.service
+StartLimitIntervalSec=60
+StartLimitBurst=6
+
+[Service]
+Type=simple
+ExecStart=/opt/plenario-terminal/infra/iniciar
+Restart=always
+RestartSec=3
+RuntimeDirectory=plenario-terminal
+RuntimeDirectoryMode=0750
+UMask=0077
+PrivateTmp=yes
+LimitCORE=0
+TimeoutStopSec=12
+
+[Install]
+WantedBy=multi-user.target

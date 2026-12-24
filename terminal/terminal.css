@@ -1,0 +1,38 @@
+* {font-family:Lato,Sans; font-size:20px; color:#102e4e;}
+window,viewport,scrolledwindow {background:#f3f6fa;}
+.top {background:#0c2948;padding:10px 34px;}
+.top label {color:white;font-size:16px;font-weight:700;}
+.head {background:white;padding:18px 34px;border-bottom:1px solid #dce4ee;}
+.brand {font-weight:900;font-size:33px;}
+.title {font-weight:800;font-size:25px;}
+.dim {font-size:18px;color:#53687d;}
+.big {font-size:36px;font-weight:900;}
+.hero {background:linear-gradient(125deg,#0c2948,#17477b);border-radius:22px;padding:38px 48px;}
+.hero label {color:#edf4ff;font-size:23px;}
+.hero button label {color:#102d49;font-size:20px;font-weight:800;}
+.hero .gold {color:#ffda80;font-size:18px;font-weight:900;letter-spacing:1px;}
+.hero .headline {color:white;font-size:46px;font-weight:900;}
+.hero .sub {color:#deebfb;font-size:20px;}
+.card {background:white;border:1px solid #d8e1ed;border-radius:13px;padding:24px;}
+button {background:white;border:1px solid #b8cada;border-radius:10px;padding:13px 22px;min-height:28px;box-shadow:none;text-shadow:none;}
+button label {font-weight:800;font-size:19px;color:#103861;}
+button:hover {background:#e4effc;}
+button:active {background:#d3e3ff;}
+button:disabled {opacity:0.5;}
+.primary {background:#145aa4;border-color:#145aa4;}
+.primary:hover {background:#0b427e;}
+.primary label,.danger label,.yes label {color:white;}
+.danger {background:#a03939;border-color:#a03939;}
+.danger:hover {background:#872727;}
+.yes {background:#00684f;border-color:#00684f;}
+.yes:hover {background:#005240;}
+.yellow {background:#f5cf73;border-color:#f5cf73;}
+.yellow:hover {background:#ffe1a0;}
+.yellow label {color:#102d49;font-size:21px;}
+.status {color:#00684f;font-weight:800;font-size:18px;}
+.warn {color:#a03939;font-weight:800;font-size:18px;}
+.meta {color:#145ba7;font-size:17px;font-weight:900;}
+.read {font-size:24px;}
+.row {padding:16px 22px;}
+.bar {background:#e3eefb;padding:14px 26px;border-radius:12px;}
+scrollbar slider {min-width:12px;min-height:40px;background:#8da8c3;border-radius:7px;}

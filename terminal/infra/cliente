@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+xset s off
+xrandr --output "$(xrandr | awk '$2=="connected"{print $1;exit}')" --mode 1280x800 2>/dev/null || true
+exec setpriv --reuid=plenario-kiosk --regid=plenario-kiosk --clear-groups env -i DISPLAY=:0 XAUTHORITY="$XAUTHORITY" LANG=C.UTF-8 PATH=/usr/bin:/bin HOME=/nonexistent NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory /usr/bin/python3 -EBs /opt/plenario-terminal/launcher.py

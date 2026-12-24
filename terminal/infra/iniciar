@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+test "$(hostname)" = "$(cat /etc/plenario/hostname)"
+cd /opt/plenario-terminal
+export XAUTHORITY=/run/plenario-terminal/xauth
+chgrp plenario-kiosk /run/plenario-terminal
+touch "$XAUTHORITY"
+xauth -f "$XAUTHORITY" add :0 . "$(mcookie)"
+chown root:plenario-kiosk "$XAUTHORITY"
+chmod 640 "$XAUTHORITY"
+exec xinit /opt/plenario-terminal/infra/cliente -- /usr/lib/xorg/Xorg :0 vt7 -nolisten tcp -auth "$XAUTHORITY" -s 0 -dpms

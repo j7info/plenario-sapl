@@ -1,0 +1,15 @@
+[Unit]
+Description=Central de administração do plenário
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/plenario/central.env
+WorkingDirectory=%h/central
+ExecStart=/usr/bin/python3 -B server.py
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=4
+LimitCORE=0
+[Install]
+WantedBy=default.target

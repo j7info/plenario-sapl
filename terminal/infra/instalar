@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+test "$(hostname)" = "$(cat /etc/plenario/hostname)"
+test "$(id -u)" = 0
+cd /opt/plenario-terminal
+python3 -B -m unittest discover -s tests
+if ! id plenario-kiosk >/dev/null 2>&1; then
+  useradd -r -U -d /nonexistent -s /usr/sbin/nologin plenario-kiosk
+fi
+test "$(getent passwd plenario-kiosk |cut -d: -f7)" = /usr/sbin/nologin
+install -d -m 0750 -g plenario-kiosk /etc/plenario
+for arquivo in alvo terminal.ini terminal central.crt; do
+  test -s "/etc/plenario/$arquivo" || { echo "Falta provisionar /etc/plenario/$arquivo" >&2; exit 1; }
+done
+if ! test -e /etc/plenario/device.key; then
+  (umask 077; python3 -B -c 'import secrets;open("/etc/plenario/device.key","x").write(secrets.token_hex(32))')
+fi
+for arquivo in device.key ensaio terminal.ini alvo terminal central.crt brasao.png; do
+  if test -f "/etc/plenario/$arquivo"; then
+    chown root:plenario-kiosk "/etc/plenario/$arquivo"
+    chmod 0640 "/etc/plenario/$arquivo"
+  fi
+done
+install -d -m 0700 -o plenario-kiosk -g plenario-kiosk /var/lib/plenario-terminal
+install -d -m 0755 /opt/plenario-versoes
+install -d -m 0755 /etc/X11/xorg.conf.d
+chmod 755 infra/iniciar infra/cliente
+install -m 0644 infra/kiosk.conf /etc/X11/xorg.conf.d/91-plenario-kiosk.conf
+visudo -cf infra/energia
+install -m 0440 infra/energia /etc/sudoers.d/plenario-terminal
+install -m 0644 infra/plenario-terminal.service /etc/systemd/system/plenario-terminal.service
+systemd-analyze verify plenario-terminal.service
+systemctl daemon-reload
+systemctl enable plenario-terminal.service

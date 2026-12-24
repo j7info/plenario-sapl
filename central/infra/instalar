@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+cd "$HOME/central"
+test "$(id -u)" != 0
+test "$(hostname)" = "$(cat "$HOME/.config/plenario/hostname")"
+test -s "$HOME/.config/plenario/central.env"
+dns=$(cat "$HOME/.config/plenario/dns")
+case "$dns" in ''|*[!a-zA-Z0-9.-]*) echo "Nome DNS inválido" >&2; exit 1;; esac
+python3 -B -m unittest discover -s tests
+umask 077
+dir="$HOME/.local/share/plenario"
+mkdir -p "$dir" "$HOME/.config/systemd/user"
+if ! test -e "$dir/central.key"; then
+    openssl req -x509 -newkey rsa:3072 -nodes -days 365 -keyout "$dir/central.key" -out "$dir/central.crt" -subj "/CN=$dns" -addext "subjectAltName=DNS:$dns" 2>/dev/null
+fi
+openssl x509 -checkend 0 -in "$dir/central.crt" -noout
+install -m 600 infra/plenario.service "$HOME/.config/systemd/user/plenario.service"
+systemctl --user daemon-reload
+systemctl --user enable plenario.service
+systemctl --user restart plenario.service
+sleep 1
+systemctl --user is-active plenario.service
