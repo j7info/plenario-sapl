@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+# Uso: instalar /caminho/brasao.png 'Nome da Casa' 'Crédito de desenvolvimento'
+test "$(id -u)" = 0
+test "$#" = 3 && test -r "$1" && test -n "$2" && test -n "$3" || exit 2
+for programa in plymouth-set-default-theme update-initramfs lsinitramfs update-grub; do command -v "$programa" >/dev/null;done
+test -f /usr/share/plymouth/themes/script/script.plymouth
+base=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+dest=/usr/share/plymouth/themes/plenario
+install -d -m755 "$dest"
+install -m644 "$1" "$dest/marca.png"
+install -m644 "$base/plenario.plymouth" "$base/plenario.script" "$dest/"
+/usr/bin/python3 -IB "$base/arte.py" "$dest" "$2" "$3"
+install -d -m755 /etc/default/grub.d
+install -m644 "$base/grub.cfg" /etc/default/grub.d/97-plenario.cfg
+# No Debian, o leitor de tema espera Theme imediatamente após [Daemon].
+plymouth-set-default-theme plenario
+sed -i '/^ShowDelay=/d; /^Theme=plenario$/a ShowDelay=0' /etc/plymouth/plymouthd.conf
+test "$(plymouth-set-default-theme)" = plenario
+install -d -m755 /etc/systemd/system/plymouth-quit.service.d /etc/systemd/system/getty@tty1.service.d
+install -D -m755 "$base/preparar" /usr/local/lib/plenario/preparar
+install -m755 "$base/entregar" /usr/local/lib/plenario/entregar
+install -m644 "$base/fbdev.conf" /usr/local/lib/plenario/fbdev.conf
+install -m644 "$base/transicao.conf" /etc/systemd/system/plymouth-quit.service.d/plenario.conf
+install -m644 "$base/console.conf" /etc/systemd/system/getty@tty1.service.d/plenario.conf
+systemctl daemon-reload
+update-initramfs -u -k "$(uname -r)"
+lsinitramfs /boot/initrd.img-"$(uname -r)" | grep "/plenario/plenario.script$" >/dev/null
+update-grub

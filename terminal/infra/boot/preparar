@@ -1,0 +1,27 @@
+#!/bin/sh
+# Adianta leituras de disco enquanto o tema ainda está visível nas VMs.
+grep -qw splash /proc/cmdline || exit 0
+# O GRUB deixa texto em tty1. Limpe-o ainda sob o tema, antes de
+# o Xorg assumir o console e devolvê-lo durante o desligamento.
+if test -w /dev/tty1 && test -e /etc/systemd/system/getty@tty1.service.d/plenario.conf; then
+    printf '\033[2J\033[H' > /dev/tty1
+fi
+{ grep -qx 0x1234 /sys/class/drm/card0/device/vendor 2>/dev/null &&
+     grep -qx 0x1111 /sys/class/drm/card0/device/device 2>/dev/null; } ||
+   grep -qi "^pci:v00001AF4d00001050" /sys/class/drm/card0/device/modalias 2>/dev/null || exit 0
+# O perfil de duas telas precisa das saídas independentes do modesetting.
+test ! -f /etc/plenario/telas || exit 0
+if test -e /etc/systemd/system/getty@tty1.service.d/plenario.conf &&
+   test -c /dev/fb0 && test -f /usr/lib/xorg/modules/drivers/fbdev_drv.so &&
+   test "$(cat /sys/class/graphics/fb0/virtual_size)" = 1280,800 &&
+   test "$(grep -l '^connected$' /sys/class/drm/card*-*/status | wc -l)" -eq 1 &&
+   test -r /usr/local/lib/plenario/fbdev.conf && plymouth --ping; then
+    install -g plenario-kiosk -m 0660 /dev/null /run/plenario-quadro && exit 0
+fi
+cat /usr/lib/xorg/Xorg /usr/lib/xorg/modules/drivers/modesetting_drv.so \
+    /usr/lib/xorg/modules/extensions/libglx.so /usr/bin/xkbcomp \
+    /usr/lib/xorg/modules/input/libinput_drv.so /usr/bin/xinit \
+    /usr/bin/xauth /usr/bin/xrandr /usr/bin/xsetroot /usr/bin/xset >/dev/null
+# Apenas bibliotecas do sistema, sem configurar tela ou iniciar a aplicação.
+exec /usr/bin/setpriv --reuid=nobody --regid=nogroup --clear-groups \
+    /usr/bin/python3 -IB -c 'import gi, ssl, http.client; gi.require_version("Gtk","3.0"); from gi.repository import Gtk, Gdk, Pango'

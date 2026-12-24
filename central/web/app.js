@@ -55,7 +55,7 @@ function device(d,detail){
  const block=!livre||!!(job&&['pendente','enviado'].includes(job.state));
  const row='<div class="person">'+icon('monitor')+'<div><h3>'+e(d.seat)+'</h3><p>'+e(name)+'</p></div><span class="signal '+(d.online?'':'idle')+'">'+status+'</span></div>';
  if(!detail)return row;
- return '<article class="panel">'+row+data('Último contato',date(d.seen))+data('Versão em uso',d.version||'Aguardando')+
+ return '<article class="panel">'+row+data('IP do último contato',d.ip||'Aguardando')+data('Último contato',date(d.seen))+data('Versão em uso',d.version||'Aguardando')+
  data('Versões preparadas',d.available.join(', ')||'Nenhuma outra versão')+
  (d.synced!==d.seat?data('Configuração','Aguardando confirmação do terminal'):'')+
  (job?data(jobText[job.action]+' '+job.version,job.state+' · '+date(job.issued)):'')+
@@ -75,12 +75,24 @@ function overview(){
  '<div class="links"><button type="button" class="link" data-action="tab1">Gerenciar terminais '+icon('arrow')+'</button></div></section></div>'+eventList(2);
 }
 function terminals(){
- return '<div class="stack">'+(state.devices.map(d=>device(d,true)).join('')||'<div class="panel">Nenhum terminal autorizado.</div>')+
+ const pend=isAdmin()&&(state.pending||[]).length?'<section class="panel">'+heading('monitor','Aguardando autorização')+
+ '<p class="muted">Confira o código na tela do terminal antes de autorizar.</p>'+
+ state.pending.map(d=>data(d.name,d.ip||'IP indisponível')).join('')+'</section>':'';
+ return '<div class="stack">'+pend+(state.devices.map(d=>device(d,true)).join('')||'<div class="panel">Nenhum terminal autorizado.</div>')+
  '<p class="muted">Somente terminais livres aceitam manutenção. Após 35 segundos sem contato, o nome é ocultado. Um comando aceito confirma o recebimento, sem comprovar o desligamento físico.</p></div>';
+}
+function presenca(){
+ if(!state.integrado)return '';
+ const p=state.presenca;
+ return '<section class="panel">'+heading('users','Presença pelo login')+
+ (p?data('Sessão #'+p.sessao,p.titulo)+data('Lista selecionada','Sessão plenária'):'<p>Nenhuma chamada de presença selecionada.</p>')+
+ '<p class="muted">Cada novo login individual registra presença na sessão selecionada, se ela estiver aberta hoje. A saída preserva o registro.</p>'+
+ (p&&p.pdf?'<p><a href="'+e(p.pdf)+'" target="_blank" rel="noopener noreferrer">Abrir resumo com a lista de presença no SAPL (PDF)</a></p>':'')+
+ (isAdmin()?'<div class="tools">'+btn(p?'Alterar chamada':'Abrir chamada','presenca','primary')+(p?btn('Encerrar chamada','fecharLista','outline'):'')+'</div>':'')+'</section>';
 }
 function sapl(){
  const s=state.sapl;
- return '<div class="cols"><div class="panel">'+heading('layers','Diagnóstico de leitura')+
+ return presenca()+'<div class="cols"><div class="panel">'+heading('layers','Diagnóstico de leitura')+
  data('SAPL de treinamento',s.url||'—')+data('Última verificação',date(s.time))+data('Versão',s.version||'—')+
  data('Sessões',s.sessions??'—')+data('Logotipo',s.logo?'Recebido':'Indisponível')+
  data('Consulta privada',s.private?'Exigiu login':'Não confirmada')+
@@ -95,9 +107,10 @@ function members(){
  '<div class="flex"><p>'+state.members.length+' ativos · '+count+' com PIN<br><small>Última sincronização · '+date(state.roster)+'</small></p>'+
  btn('Sincronizar com o SAPL','sync','outline','refresh')+'</div>'+
  '<p class="muted">Ao entrar em outro terminal, o parlamentar sai do anterior. Alterar ou desativar o PIN encerra a sessão atual.</p>'+
- state.members.map(m=>'<div class="stat"><div><strong>'+e(m.name)+'</strong><br><small>SAPL #'+m.id+(m.native?' · Ensaio de votação':' · Leitura da pauta')+'</small></div>'+
+ state.members.map(m=>'<div class="stat"><div><strong>'+e(m.name)+'</strong><br><small>SAPL #'+m.id+(state.integrado?' · Votação sujeita à liberação do SAPL':m.native?' · Ensaio de votação':' · Leitura da pauta')+'</small></div>'+
  '<div class="flex"><small>'+(m.enabled?'PIN ativo':'Sem PIN')+'</small>'+
- btn(m.enabled?'Alterar PIN':'Definir PIN','pin','outline','',m.id)+(m.enabled?btn('Desativar','disablepin','danger','',m.id):'')+'</div></div>').join('')+'</section>';
+ btn(m.enabled?'Alterar PIN':'Definir PIN','pin','outline','',m.id)+(m.enabled?btn('Desativar','disablepin','danger','',m.id):'')+
+ (state.integrado&&m.enabled&&!m.native?btn(m.card?'Revogar cartão':'Vincular cartão',m.card?'removeCard':'card','outline','',m.id):'')+'</div></div>').join('')+'</section>';
 }
 function credentials(){
  if(!isAdmin()||!state.members.some(m=>m.native))return '';
@@ -106,7 +119,7 @@ function credentials(){
  ['senha','cartao'].map(m=>'<div class="stat"><span>'+({pin:'PIN de 6 dígitos',senha:'Senha de ensaio',cartao:'Simulação de cartão'})[m]+' · '+(state.methods[m]?'ativo':'inativo')+'</span>'+
  '<div class="flex">'+(m==='cartao'?'':btn('Definir','credential','','',m))+
  (state.methods[m]||m==='cartao'?btn(state.methods[m]?'Desativar':'Ativar','method','','',m):'')+'</div></div>').join('')+
- '<p class="muted">Os métodos alternativos liberam o login da conta de treinamento. Nunca use a senha do SAPL oficial.</p></section>';
+ '<p class="muted">'+(state.integrado?'Senha e cartão permitem leitura. Para votar use o PIN.':'Os métodos alternativos liberam o login da conta de treinamento.')+' Nunca use a senha do SAPL oficial.</p></section>';
 }
 function access(){
  return members()+credentials()+'<div class="cols"><form id="senha" class="panel">'+heading('user','Minha conta')+data('Usuário',state.user)+
@@ -128,7 +141,7 @@ async function refresh(){
   throw new Error('Conexão com a Central interrompida. Confira o túnel local.')
  }
 }
-function modal(a,id){
+function modal(a,id,sessoes=[]){
  let content='',t=jobText[a],danger=['poweroff','revoke','toggle'].includes(a);
  const d=state.devices.find(v=>v.id===id);
  if(a==='pin'||a==='disablepin'){
@@ -139,7 +152,16 @@ function modal(a,id){
    const opts='inputmode="numeric" pattern="[0-9]{6}" maxlength="6"';
    content+='<p class="muted">Escolha seis dígitos. Evite sequências simples e use pelo menos três números diferentes.</p>'+
     input('Novo PIN','nova','password','','new-password',opts)+input('Confirme o PIN','confirm','password','','new-password',opts);
-  }else content+='<p>O parlamentar perderá o acesso por PIN e a sessão atual será encerrada.</p>';
+  }else content+='<p>O cartão vinculado também será revogado. O parlamentar perderá o acesso por PIN e a sessão atual será encerrada.</p>';
+ }else if(a==='card'||a==='removeCard'){
+  const person=state.members.find(m=>String(m.id)===id);
+  t=a==='card'?'Vincular cartão':'Revogar cartão';
+  content='<p>'+e(person.name)+' · SAPL #'+person.id+'</p><p>A operação encerra a sessão do titular.</p>';
+  if(a==='card'){
+   const opts='pattern="[A-Za-z0-9]{8,64}" maxlength="64"';
+   content+='<p>Use um cartão exclusivo de treinamento no leitor USB. Faça duas leituras.</p>'+
+    input('Primeira leitura','nova','password','','new-password',opts)+input('Segunda leitura','confirm','password','','new-password',opts);
+  }
  }else if(a==='credential'){
   const pin=id==='pin';t=pin?'Definir PIN de ensaio':'Definir senha de ensaio';
   const opts=pin?'inputmode="numeric" pattern="[0-9]{6}" maxlength="6"':'minlength="12" maxlength="96"';
@@ -147,6 +169,14 @@ function modal(a,id){
  }else if(a==='method'){
   t=state.methods[id]?'Desativar método':'Habilitar cartão simulado';
   content='<p>O ajuste afeta o próximo login de ensaio. '+(id==='cartao'&&!state.methods[id]?'Qualquer pessoa com acesso ao console poderá simular o cartão.':'')+'</p>';
+ }else if(a==='presenca'){
+  t='Registrar presença no SAPL';
+  content='<label>Sessão iniciada hoje<select required name="sessao"><option value="">Selecione a sessão</option>'+
+   sessoes.map(s=>'<option value="'+e(s.id)+'">#'+e(s.id)+' · '+e(s.titulo)+'</option>').join('')+'</select></label>'+
+   '<p>O login registra apenas a presença na sessão. A Mesa confere a Ordem do Dia no SAPL. Quem já entrou deve sair e entrar novamente.</p>';
+ }else if(a==='fecharLista'){
+  t='Encerrar chamada de presença';
+  content='<p>Os próximos acessos não registrarão presença. A sessão e os registros no SAPL serão preservados.</p>';
  }else if(a==='approve'){
   t='Autorizar terminal';
   content=input('Código exibido no terminal','code')+input('Terminal','seat','text',state.next,'off','maxlength="13"')
@@ -164,6 +194,13 @@ function modal(a,id){
  cmd.dataset.action=a;cmd.dataset.id=id||'';
  cmd.innerHTML='<h2 id="dlg">'+t+'</h2>'+content+'<div class="error" role="alert" hidden></div><div class="actions">'+btn('Cancelar','cancel')+'<button type="submit" class="'+(danger?'danger':'primary')+'">Confirmar</button></div>';
  dlg.showModal();
+ if(a==='card'){
+  const first=cmd.elements.nova;
+  first.focus();
+  first.onkeydown=ev=>{if(ev.key==='Enter'){ev.preventDefault();cmd.elements.confirm.focus()}};
+  cmd.elements.confirm.onkeydown=ev=>{if(ev.key==='Enter'){ev.preventDefault();cmd.querySelector('[type=submit]').focus()}};
+ }
+
 }
 async function run(fn){
  if(working)return;
@@ -183,6 +220,11 @@ document.addEventListener('click',ev=>{
   else if(a==='logout'){await api('logout',{});tab=0;await login()}
   else if(a.startsWith('tab')){tab=Number(a.slice(3));await refresh()}
   else if(a==='refresh'){await refresh();notice('Painel atualizado.')}
+  else if(a==='presenca'){
+   const {sessoes}=await api('presenca');
+   if(!sessoes.length)throw new Error('Nenhuma sessão iniciada e aberta hoje no SAPL.');
+   modal(a,'',sessoes)
+  }
   else if(a==='sync'){
    b.disabled=true;notice('Consultando os parlamentares ativos…');
    try{await api('admin',{action:'sync'});await refresh();notice('Sincronização concluída. '+state.members.length+' parlamentares ativos.')}
@@ -199,12 +241,20 @@ document.addEventListener('submit',ev=>{
  ev.preventDefault();
  const f=ev.target,d=Object.fromEntries(new FormData(f));
  run(async()=>{
-  if('nova'in d&&d.nova!==d.confirm)throw new Error(f.dataset.action==='pin'?'Os PINs não coincidem.':'As senhas não coincidem.');
+  if('nova'in d&&d.nova!==d.confirm)throw new Error(f.dataset.action==='card'?'As leituras não coincidem.':f.dataset.action==='pin'?'Os PINs não coincidem.':'As senhas não coincidem.');
   if(f.id==='login'){await api('login',{name:d.name,password:d.password,new:d.nova||''});notice();await refresh();return}
   const action=f.dataset.action||f.id;
   if(action==='pin'||action==='disablepin'){
    await api('admin',{action:'pin',pid:Number(f.dataset.id),value:d.nova||''});
    dlg.close();cmd.replaceChildren();await refresh();notice(action==='pin'?'PIN cadastrado.':'PIN desativado.');return
+  }
+  if(action==='card'||action==='removeCard'){
+   await api('admin',{action:'card',pid:Number(f.dataset.id),value:d.nova||''});
+   dlg.close();cmd.replaceChildren();await refresh();notice(action==='card'?'Cartão vinculado.':'Cartão revogado.');return
+  }
+  if(action==='presenca'||action==='fecharLista'){
+   await api('admin',{action:'presenca',sessao:action==='presenca'?Number(d.sessao):0,fase:d.fase||'sessao'});
+   dlg.close();await refresh();notice(action==='presenca'?'Chamada configurada para os próximos acessos.':'Chamada encerrada.');return
   }
   if(action==='create')d.password=d.nova;
   if(action==='credential'||action==='method'){

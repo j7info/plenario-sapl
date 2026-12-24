@@ -8,4 +8,24 @@ touch "$XAUTHORITY"
 xauth -f "$XAUTHORITY" add :0 . "$(mcookie)"
 chown root:plenario-kiosk "$XAUTHORITY"
 chmod 640 "$XAUTHORITY"
-exec xinit /opt/plenario-terminal/infra/cliente -- /usr/lib/xorg/Xorg :0 vt7 -nolisten tcp -auth "$XAUTHORITY" -s 0 -dpms
+vt="vt7"
+if grep -qw splash /proc/cmdline && test -e /etc/systemd/system/getty@tty1.service.d/plenario.conf; then
+    vt="vt1"
+fi
+# A VGA padrão do QEMU não tem aceleração 3D. Não carregar o GLX por software.
+set --
+if { grep -qx 0x1234 /sys/class/drm/card0/device/vendor 2>/dev/null &&
+     grep -qx 0x1111 /sys/class/drm/card0/device/device 2>/dev/null; } ||
+   grep -qi "^pci:v00001AF4d00001050" /sys/class/drm/card0/device/modalias 2>/dev/null; then
+    set -- -extension GLX
+    if test "$vt" = vt1 && test -f /run/plenario-quadro; then
+        if mkdir /run/plenario-video-iniciado 2>/dev/null; then
+            set -- "$@" -sharevts -novtswitch -config /usr/local/lib/plenario/fbdev.conf
+        else
+            # Uma segunda tentativa do systemd usa o driver padrão.
+            echo falha > /run/plenario-quadro
+            timeout 3 plymouth --wait || true
+        fi
+    fi
+fi
+exec xinit /opt/plenario-terminal/infra/cliente -- /usr/lib/xorg/Xorg :0 "$vt" "$@" -background none -quiet -nolisten tcp -auth "$XAUTHORITY" -s 0 -dpms

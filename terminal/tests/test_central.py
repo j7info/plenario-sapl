@@ -34,6 +34,15 @@ class Central(unittest.TestCase):
         run.return_value=0
         self.link.commit(self.job,{'execute':'teste'})
         run.assert_called_once_with(['/usr/bin/sudo','-n','/usr/bin/systemctl','poweroff'])
+        self.app.preparar_desligamento.assert_called_once()
+        self.app.preparar_desligamento.return_value.destroy.assert_not_called()
+
+    @patch('central_link.subprocess.call',return_value=1)
+    def test_recupera_tela_quando_desligamento_falha(self,run):
+        self.link.commit(self.job,{'execute':'teste'})
+        self.app.preparar_desligamento.return_value.destroy.assert_called_once()
+        self.assertFalse(self.link.locked)
+        self.app.w.set_sensitive.assert_called_with(True)
 
     @patch('central_link.subprocess.call')
     def test_confirmacao(self,run):
@@ -42,6 +51,7 @@ class Central(unittest.TestCase):
         self.app.client.logado=True
         self.link.commit(self.job,{'execute':'teste'})
         run.assert_not_called()
+        self.app.preparar_desligamento.assert_not_called()
 
     @patch('central_link.CONFIG')
     def test_privacidade(self,cfg):

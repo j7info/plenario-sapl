@@ -60,7 +60,7 @@ class Http(TestCase):
         self.request('/login',dict(name='admin',password=core.ativacao(),new=pwd))
         with patch('server.lista_parlamentares',return_value={42:'Teste'}) as listar:
             self.request('/admin',dict(action='sync'))
-            self.request('/admin',dict(action='pin',pid=42,value=str(secrets.randbelow(1000)+3100)+'78'))
+            self.request('/admin',dict(action='pin',pid=42,value='380'+str(100+secrets.randbelow(900))))
             obj=self.request('/estado')['members']
             self.assertEqual(obj,[dict(id=42,name='Teste',enabled=True,native=False)])
             self.request('/admin',dict(action='create',name='consulta',password=pwd,role='leitura'))

@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Plenário
+Description=Inicialização do terminal de votação
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/plenario
+ScriptFile=/usr/share/plymouth/themes/plenario/plenario.script

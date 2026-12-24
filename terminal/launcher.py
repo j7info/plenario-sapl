@@ -9,7 +9,45 @@ import time
 BASE=Path('/opt/plenario-terminal')
 STATE=Path('/var/lib/plenario-terminal')
 RELEASES=Path('/opt/plenario-versoes')
-DEFAULT='1.2.0'
+DEFAULT='1.3.0'
+
+
+def avisar_primeiro_quadro(janela, sinal=Path('/run/plenario-quadro')):
+    """Libera o tema após o desenho local, sem depender da rede ou do watchdog."""
+    if not sinal.exists():
+        return
+    relogio=janela.get_frame_clock()
+    if relogio is None:
+        return
+
+    # Na devolução do framebuffer o kernel pode invalidar toda a superfície.
+    # Redesenhe durante a troca e uma vez depois que o Plymouth sair.
+    primeiro=True
+    limite=0
+
+    def repintar(widget, clock):
+        widget.queue_draw()
+        return sinal.exists() and time.monotonic()<limite
+
+    def apresentar(clock):
+        nonlocal primeiro, limite
+        janela.get_display().sync()
+        if primeiro:
+            # Confirma uma pintura completa após o mapeamento inicial da janela.
+            primeiro=False
+            janela.queue_draw()
+            return
+        clock.disconnect(handler)
+        limite=time.monotonic()+3
+        try:
+            # O arquivo só existe enquanto o serviço de boot espera a janela.
+            with sinal.open('r+b') as arquivo:
+                arquivo.write(b'ok')
+        except FileNotFoundError:
+            return
+        janela.add_tick_callback(repintar)
+
+    handler=relogio.connect('after-paint',apresentar)
 
 
 def gravar(nome, valor):

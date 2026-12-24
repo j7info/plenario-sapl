@@ -1,5 +1,5 @@
 """Cliente do terminal para o SAPL de treinamento. Sem cache de votos."""
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPSConnection
 from http.cookies import SimpleCookie
 from urllib.parse import urlsplit, urlencode, unquote
 import json
@@ -19,6 +19,12 @@ HOST=settings.get('sapl','host',fallback='sapl.invalid')
 DESTINO=settings.get('sapl','destino',fallback=HOST)
 CENTRAL=settings.get('central','host',fallback='central.invalid')
 ENSAIO=settings.getint('ensaio','id',fallback=0)
+URL=settings.get('sapl','url',fallback='').rstrip('/')
+if URL:
+    base=urlsplit(URL)
+    if base.scheme!='https' or not base.hostname or base.username is not None or base.path or base.query or base.fragment:
+        raise ValueError('A URL do SAPL deve ser uma origem HTTPS sem credenciais')
+    HOST=DESTINO=base.netloc
 VOTOS = ('Sim','Não','Abstenção')
 NOME=settings.get('ensaio','nome',fallback='Perfil de treinamento')
 LOGIN=settings.get('ensaio','usuario',fallback='')
@@ -28,7 +34,7 @@ class Falha(Exception):
 
 def original(url):
     u = urlsplit(url or '')
-    if u.netloc and (u.netloc != HOST or u.scheme != 'http'):
+    if u.netloc and (u.netloc != HOST or u.scheme != ('https' if URL else 'http')):
         return None
     p = unquote(u.path)
     if (p.startswith('/media/sapl/public/') and p.lower().endswith('.pdf')
@@ -56,17 +62,32 @@ class SAPL:
         self.cookies={}
         self.logado=False
         self.incerto=False
+        self.pendente=None
         self.nome=NOME
         self.leitura=False
         self.ticket=''
         self.validar=None
+        self.presenca=None
+        self.integrado=False
+        self.alvo=None
 
     def vincular(self,perfil,consulta):
         self.nome=perfil['name']
         self.ticket=perfil['session']
         self.validar=consulta
-        self.leitura=not perfil['native']
-        self.logado=self.leitura
+        self.integrado=perfil.get('integrado',False)
+        self.leitura=not (perfil['native'] or self.integrado)
+        self.logado=self.leitura or self.integrado
+        self.presenca=perfil.get('presenca') if self.integrado else None
+
+    def aviso_presenca(self):
+        if not self.logado or not self.integrado:
+            return ''
+        if not self.presenca:
+            return 'Presença · sem chamada aberta na Central'
+        fase='Sessão'
+        msg='confirmada no SAPL' if self.presenca.get('ok') is True else 'não confirmada · consulte a Mesa'
+        return f"Presença {msg}   ·   {fase} #{self.presenca['sessao']}"
 
     def conferir(self):
         if self.validar:
@@ -78,7 +99,7 @@ class SAPL:
                 raise Falha('Sessão encerrada. Identifique-se novamente.')
 
     def req(self, caminho, dados=None, pdf=False):
-        if self.leitura:
+        if self.leitura or self.integrado:
             if not (self.logado and self.ticket and self.validar and dados is None and
                     caminho.startswith(('/api/sessao/','/api/materia/','/media/sapl/public/'))):
                 raise Falha('O acesso por PIN permite somente a leitura da pauta.')
@@ -96,9 +117,9 @@ class SAPL:
             if not self.cookies.get('csrftoken'):
                 raise Falha('A sessão expirou. Entre novamente.')
             h['Content-Type']='application/x-www-form-urlencoded'
-            h['Referer']='http://'+HOST+caminho
+            h['Referer']=(URL or 'http://'+HOST)+caminho
             body=urlencode(dict(dados,csrfmiddlewaretoken=self.cookies['csrftoken']))
-        conn=HTTPConnection(DESTINO,80,timeout=10)
+        conn=HTTPSConnection(DESTINO,timeout=10) if URL else HTTPConnection(DESTINO,80,timeout=10)
         try:
             conn.request('POST' if body else 'GET',caminho,body,headers=h)
             r=conn.getresponse()
@@ -107,7 +128,7 @@ class SAPL:
                     for nome,cookie in SimpleCookie(v).items():
                         if nome in ('csrftoken','sessionid'):
                             self.cookies[nome]=cookie.value
-            if self.logado and not self.leitura and caminho!='/logout/' and (
+            if self.logado and not self.leitura and not self.integrado and caminho!='/logout/' and (
                     not self.cookies.get('sessionid') or r.status in (401,403)
                     or (r.status==302 and not body)):
                 self.logado=False
@@ -173,26 +194,77 @@ class SAPL:
         return self.estado()
 
     def estado(self):
+        if self.integrado:
+            if not self.ticket or not self.logado:
+                raise Falha('Sessão encerrada.')
+            estado=self.validar(dict(session=self.ticket),'/chamada')
+            if (self.incerto and self.pendente and estado.get('ok') and not estado.get('error_message')
+                    and self.pendente==(estado.get('alvo'),estado.get('voto_parlamentar'))):
+                self.incerto=False
+                self.pendente=None
+            return estado
         return self.json('/voto-individual/status')
 
     def item(self):
         return self.json(f'/api/sessao/ordemdia/{self.oid}/')
 
+    def preparar(self):
+        self.alvo=None
+        e=self.estado()
+        if not self.disponivel(e):
+            raise Falha('A votação não está mais disponível.')
+        if self.integrado:
+            self.alvo=dict(e['alvo'])
+            return self.alvo['materia']
+        return self.mid
+
     def disponivel(self,e):
+        if self.integrado:
+            alvo=e.get('alvo')
+            return bool(self.logado and self.ticket and not self.incerto and alvo and
+                        e.get('materia_id')==alvo.get('materia') and not e.get('error_message') and
+                        'voto_parlamentar' in e and not e['voto_parlamentar'] and
+                        (self.alvo is None or self.alvo==alvo))
         return (self.logado and not self.leitura and not self.incerto and e.get('materia_id')==self.mid
                 and chamada(e,self.item(),self.sid,self.oid,self.mid))
 
-    def votar(self,escolha):
-        if self.leitura or not self.logado or escolha not in VOTOS or not self.disponivel(self.estado()):
+    def votar(self,escolha,method=None,value=None):
+        if self.integrado:
+            if (not isinstance(value,str) or not value.isascii() or
+                    not ((method=='pin' and len(value)==6 and value.isdigit()) or
+                         (method=='leitor' and 8<=len(value)<=64 and value.isalnum()))):
+                raise Falha('Identifique-se novamente para registrar o voto.')
+        elif self.validar:
+            raise Falha('A votação exige a integração individual com a Central.')
+        if (self.leitura or not self.logado or self.incerto or escolha not in VOTOS
+                or (self.integrado and not self.alvo) or not self.disponivel(self.estado())):
             raise Falha('Chamada indisponível. Verifique a situação com a Mesa.')
         self.incerto=True
         try:
+            if self.integrado:
+                self.pendente=(dict(self.alvo),escolha)
+                r=self.validar(dict(session=self.ticket,alvo=self.alvo,voto=escolha,
+                                    method=method,value=value),'/votar')
+                if r.get('negado') is True:
+                    self.incerto=False
+                    self.pendente=None
+                    self.alvo=None
+                    raise Falha('Identificação recusada. Voto não enviado. Confira com a Mesa.')
+                if r.get('ok') and r.get('alvo')==self.alvo and r.get('voto_parlamentar')==escolha:
+                    self.incerto=False
+                    self.pendente=None
+                    self.alvo=None
+                    return escolha
+                raise Falha('Registro não confirmado.')
             self.post('/voto-individual/',{'voto':escolha})
             e=self.estado()
             if (e.get('materia_id')==self.mid and e.get('voto_parlamentar')==escolha
                     and not e.get('error_message')):
                 self.incerto=False
                 return escolha
+        except Falha:
+            if not self.incerto:
+                raise
         except Exception:
             pass
         raise Falha('Sem confirmação. Confira com a Mesa antes de qualquer nova tentativa.')
@@ -205,7 +277,7 @@ class SAPL:
                 except Exception:
                     pass
                 self.ticket=""
-            if self.logado and not self.leitura:
+            if self.logado and not self.leitura and not self.integrado:
                 self.post('/logout/',{})
                 if self.cookies.get('sessionid'):
                     return False
@@ -214,4 +286,6 @@ class SAPL:
             return False
         finally:
             self.logado=False
+            self.presenca=None
+            self.pendente=None
             self.cookies.clear()

@@ -1,5 +1,12 @@
 #!/bin/sh
 set -eu
 xset s off
-xrandr --output "$(xrandr | awk '$2=="connected"{print $1;exit}')" --mode 1280x800 2>/dev/null || true
+if test -f /etc/plenario/telas; then
+    read -r privada modo publica hd < /etc/plenario/telas
+    xrandr --output "$privada" --primary --mode "$modo" --pos 0x0 \
+        --output "$publica" --mode "$hd" --right-of "$privada" || echo 'Confira as duas saídas do PDV.' >&2
+else
+    xrandr --output "$(xrandr | awk '$2=="connected"{print $1;exit}')" --mode 1280x800 2>/dev/null || true
+fi
+test -f /run/plenario-quadro || xsetroot -solid "#0B233D" 2>/dev/null || true
 exec setpriv --reuid=plenario-kiosk --regid=plenario-kiosk --clear-groups env -i DISPLAY=:0 XAUTHORITY="$XAUTHORITY" LANG=C.UTF-8 PATH=/usr/bin:/bin HOME=/nonexistent NO_AT_BRIDGE=1 GSETTINGS_BACKEND=memory /usr/bin/python3 -EBs /opt/plenario-terminal/launcher.py

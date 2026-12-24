@@ -85,10 +85,27 @@ class App:
         self.w=G.Window(title='Terminal de votação')
         self.w.set_decorated(False)
         self.w.connect('delete-event',lambda *_: True)
+        self.frente=None
+        self.pid_publico=None
+        self.perfil_telas=(CONFIG/'telas')
         geo=Gdk.Display.get_default().get_monitor(0).get_geometry()
-        self.w.set_default_size(geo.width,geo.height)
+        if self.perfil_telas.is_file():
+            from frontal import Frontal, saidas
+            from perfil_sapl import PerfilSessao
+            self.perfil_publico=PerfilSessao()
+            self.perfil=self.perfil_telas.read_text().strip()
+            self.dimensoes=saidas(self.perfil)
+            if not self.dimensoes:
+                raise RuntimeError('Saídas não confirmadas. Acesso privado bloqueado.')
+            self.frente=Frontal(self.dimensoes,CONFIG/'brasao.png')
+            Gdk.Screen.get_default().connect('monitors-changed',self.conferir_telas)
+        if self.frente:
+            self.w.set_default_size(*self.dimensoes[:2])
+        else:
+            self.w.set_default_size(geo.width,geo.height)
         self.w.move(0,0)
-        self.w.fullscreen()
+        if not self.frente:
+            self.w.fullscreen()
         css=G.CssProvider()
         css.load_from_path(str(ROOT/'terminal.css'))
         G.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(),css,600)
@@ -104,7 +121,36 @@ class App:
             from central_link import Vinculo
             self.link=Vinculo(self,NOME)
         self.home()
+        from launcher import avisar_primeiro_quadro
+        avisar_primeiro_quadro(self.w)
         GLib.timeout_add_seconds(6,self.poll)
+
+    def conferir_telas(self,*_):
+        from frontal import saidas
+        if saidas(self.perfil)!=self.dimensoes:
+            self.w.hide()
+            self.frente.atualizar(self.house,self.seat,None)
+            self.w.get_display().sync()
+            G.main_quit()
+
+    def publicar(self,pid=None):
+        if self.frente:
+            from frontal import identidade
+            self.pid_publico=pid
+            autorizada=bool(self.link and self.link.valid() and self.client.logado
+                            and self.client.ticket and not self.interrompido)
+            from sapl import URL
+            if not autorizada or type(pid) is not int or pid <= 0:
+                self.perfil_publico.limpar()
+                pessoa=None
+            elif URL:
+                # Só a confirmação da Central reapresenta o resultado assíncrono.
+                pessoa=self.perfil_publico.obter(
+                    id(self.client),pid,self.client.nome,URL,
+                    lambda fn:Thread(target=fn,daemon=True).start())
+            else:
+                pessoa=identidade(CONFIG/'frontal',pid,self.client.nome,True)
+            self.frente.atualizar(self.house,self.seat,pessoa)
 
     def work(self,fn,done,fail=None,wait=''):
         if self.busy:
@@ -192,6 +238,7 @@ class App:
 
     def home(self,msg=''):
         self.interrompido=False
+        self.publicar()
         self.w.set_sensitive(True)
         self.client=SAPL(SID,OID,MID)
         self.data=None
@@ -224,6 +271,7 @@ class App:
 
     def metodos(self):
         ativo=self.link and self.link.valid()
+        self.loginbutton.set_label('PIN ou cartão' if ativo and any(m.get('card') for m in self.link.members) else 'Entrar com PIN')
         for metodo,w in self.acessos.items():
             permitido=bool(ativo and metodo in self.link.methods)
             w.set_sensitive(permitido)
@@ -247,11 +295,52 @@ class App:
         add(row,btn('Confirmar desligamento',self.off,'danger'))
         self.show()
 
+    def preparar_desligamento(self):
+        # No framebuffer compartilhado, a última imagem pode ficar visível
+        # enquanto o sistema assume a saída de vídeo.
+        if not Path('/run/plenario-video-iniciado').exists():
+            return None
+        tema=Path('/usr/share/plymouth/themes/plenario')
+        w,h=self.w.get_size()
+        escala=min(w/1350,h/790,1.35)
+        fundo=GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB,False,8,w,h)
+        fundo.fill(0x0b233dff)
+        try:
+            for nome,largura,altura,y in (
+                ('marca',166,166,h/2-248*escala),
+                ('desligar',1200,190,h/2-44*escala),
+                ('rodape',1200,60,h-95*escala)):
+                imagem=GdkPixbuf.Pixbuf.new_from_file(str(tema/(nome+'.png')))
+                a,b=int(largura*escala),int(altura*escala)
+                x=(w-a)//2
+                imagem.composite(fundo,x,int(y),a,b,x,int(y),
+                    a/imagem.get_width(),b/imagem.get_height(),GdkPixbuf.InterpType.BILINEAR,255)
+        except GLib.Error:
+            return None
+        aviso=G.Window(type=G.WindowType.POPUP)
+        aviso.move(0,0)
+        aviso.add(G.Image.new_from_pixbuf(fundo))
+        aviso.show_all()
+        # Pinte antes do comando, pois o systemd pode encerrar o GTK imediatamente.
+        tela=aviso.get_window()
+        desenho=tela.begin_draw_frame(tela.get_visible_region())
+        try:
+            Gdk.cairo_set_source_pixbuf(desenho.get_cairo_context(),fundo,0,0)
+            desenho.get_cairo_context().paint()
+        finally:
+            tela.end_draw_frame(desenho)
+        aviso.get_display().sync()
+        self.aviso_saida=aviso
+        return aviso
+
     def off(self):
         if self.page!='Desligar' or self.client.logado or self.busy:return
         self.main.set_sensitive(False)
         self.message.set_text('Desligando o terminal…')
+        aviso=self.preparar_desligamento()
         if subprocess.call(['/usr/bin/sudo','-n','/usr/bin/systemctl','poweroff']):
+            if aviso is not None:
+                aviso.destroy()
             self.message.set_text('Não foi possível desligar. Consulte o suporte.')
             self.main.set_sensitive(True)
 
@@ -279,6 +368,7 @@ class App:
         if self.interrompido:
             return
         self.interrompido=True
+        self.publicar()
         self.pending=None
         self.main.hide()
         self.w.set_sensitive(False)
@@ -292,6 +382,7 @@ class App:
         self.home('Sessão encerrada neste terminal. Para acessar, identifique-se novamente.')
 
     def logout(self):
+        self.publicar()
         self.work(self.client.sair,lambda ok:self.home('' if ok else 'Sessão local limpa. Saída remota sem confirmação.'),wait='Encerrando a sessão…')
 
     def escolher(self):
@@ -306,23 +397,27 @@ class App:
             grid.attach(w,i%2,i//2,1,1)
         self.show()
 
-    def credencial(self,method,membro=None):
+    def credencial(self,method,membro=None,escolha=None):
         if self.busy or not self.link or not self.link.valid():
             return
         pin=method=='pin'
+        leitor=method=='leitor'
         b=self.frame('Identificação')
         a=add(b,box(True,9,'card'),True)
         a.set_halign(G.Align.CENTER)
         a.set_valign(G.Align.CENTER)
         a.set_size_request(550,-1)
-        add(a,label('Informe o PIN' if pin else 'Senha de ensaio','big'))
+        titulo='Aproxime o cartão' if leitor else ('Informe o PIN' if pin else 'Senha de ensaio')
+        add(a,label('Confirme o voto com seu PIN' if escolha and pin else titulo,'big'))
+        if escolha:
+            add(a,label('Voto selecionado   ·   '+escolha,'meta'))
         add(a,label((membro['name'] if membro else NOME)+'   ·   '+self.seat,'dim'))
         entry=add(a,G.Entry())
         entry.set_visibility(False)
         entry.set_max_length(6 if pin else 96)
         entry.set_input_purpose(G.InputPurpose.PIN if pin else G.InputPurpose.PASSWORD)
         entry.set_size_request(-1,52)
-        entry.set_placeholder_text('6 dígitos' if pin else 'Use o teclado do terminal')
+        entry.set_placeholder_text('Aguardando o leitor' if leitor else ('6 dígitos' if pin else 'Use o teclado do terminal'))
         def confirmar(*_):
             if self.page!='Identificação' or self.busy:
                 return
@@ -331,7 +426,10 @@ class App:
                 self.message.set_text('Confira os dados de acesso.')
                 return
             entry.set_text('')
-            self.login(method,value,membro)
+            if escolha:
+                self.send(escolha,method,value)
+            else:
+                self.login(method,value,membro)
         if pin:
             grid=add(a,G.Grid(column_spacing=10,row_spacing=6,column_homogeneous=True))
             def tecla(t):
@@ -340,13 +438,22 @@ class App:
             for i,k in enumerate(['1','2','3','4','5','6','7','8','9','Limpar','0','Apagar']):
                 grid.attach(btn(k,lambda k=k:tecla(k)),i%3,i//3,1,1)
         entry.connect('activate',confirmar)
-        add(a,btn('Entrar',confirmar,'primary'))
+        acoes=add(a,box(False,10))
+        if escolha:
+            add(acoes,btn('Cancelar',self.agenda))
+        if membro and membro.get('card'):
+            add(acoes,btn('Usar PIN' if leitor else 'Usar cartão',
+                          lambda:self.credencial('pin' if leitor else 'leitor',membro,escolha)))
+        add(acoes,btn('Registrar voto' if escolha else 'Entrar',confirmar,'primary'),True)
         self.show()
         entry.grab_focus()
         def expirar():
             if self.page=='Identificação' and self.main==b and not self.busy:
                 entry.set_text('')
-                self.home()
+                if escolha:
+                    self.logout()
+                else:
+                    self.home()
             return False
         GLib.timeout_add_seconds(60,expirar)
 
@@ -362,14 +469,25 @@ class App:
             if not res.get('ok'):
                 raise Falha(res.get('msg','Acesso negado.'))
             self.client.vincular(res,consulta)
+            self.titular=membro
             if res['native']:
-                if not (pid==ENSAIO and ENSAIO>0 and LOGIN and res['name']==NOME):
-                    raise Falha('Confira o perfil de ensaio do terminal.')
-                self.client.entrar((CONFIG/'ensaio').read_text().strip())
+                self.client.leitura=True
+                self.client.logado=True
+                return self.client.sessoes()
+            if self.client.presenca:
+                self.client.sid=self.client.presenca['sessao']
+            elif self.client.integrado:
+                try:
+                    self.client.sid=(self.client.estado().get('alvo') or {}).get('sessao',SID)
+                except (ValueError,OSError,Falha):
+                    self.client.sid=SID
             return self.client.sessoes()
         def failed(msg):
             self.work(self.client.sair,lambda _:self.home(msg))
-        self.work(autenticar,lambda rows:self.select(rows,SID),failed,'Identificando o parlamentar no SAPL…')
+        def confirmado(rows):
+            self.publicar(membro['id'] if membro else ENSAIO)
+            self.select(rows,self.client.sid)
+        self.work(autenticar,confirmado,failed,'Identificando o parlamentar no SAPL…')
 
     def select(self,rows,sid):
         if not self.client.logado:
@@ -389,6 +507,8 @@ class App:
             return self.home()
         b=self.frame('Sessões')
         add(b,label('Sessões plenárias','big'))
+        if self.client.aviso_presenca():
+            add(b,label(self.client.aviso_presenca(),'meta'))
         rows=box(True)
         add(b,scroll(rows),True)
         for s in self.sessions:
@@ -409,11 +529,14 @@ class App:
         if not self.client.logado:
             return self.home()
         self.data=None
+        self.client.alvo=None
         b=self.frame('Pauta')
         row=add(b,box())
         col=add(row,box(True,4),True)
         add(col,label('Pauta da sessão','big'))
         add(col,label(self.current['__str__'],'dim'))
+        if self.client.aviso_presenca():
+            add(col,label(self.client.aviso_presenca(),'meta'))
         add(row,btn('Outras sessões',self.list_sessions))
         add(row,btn('Atualizar',lambda:self.open_session(self.current)))
         self.votebar(b)
@@ -456,11 +579,14 @@ class App:
             e,liberado=r
             if self.client.incerto:
                 msg='Sem confirmação. Confira o voto com a Mesa.'
-            elif e.get('materia_id')==MID and e.get('voto_parlamentar'):
+            elif (self.client.integrado or e.get('materia_id')==MID) and e.get('voto_parlamentar'):
                 msg='Voto registrado no SAPL. Aguarde a Mesa.'
+                self.message.set_text('')
             elif liberado:
                 msg='Votação nominal aberta'
-            elif e.get('materia_id') and e['materia_id']!=MID:
+            elif self.client.integrado and self.client.alvo and self.client.alvo!=e.get('alvo'):
+                msg='A chamada mudou. Volte à pauta antes de votar.'
+            elif not self.client.integrado and e.get('materia_id') and e['materia_id']!=MID:
                 msg='Chamada fora do ensaio. Voto desabilitado.'
             else:
                 msg=e.get('error_message') or 'Aguardando a abertura da votação pela Mesa.'
@@ -567,9 +693,7 @@ class App:
         if not self.client.logado:
             return self.home()
         def check():
-            if not self.client.disponivel(self.client.estado()):
-                raise Falha('A votação não está mais disponível.')
-            return self.client.materia(MID)
+            return self.client.materia(self.client.preparar())
         def done(m):
             self.questao=m
             self.choices()
@@ -589,7 +713,7 @@ class App:
         if choice:
             add(buttons,label('Sua escolha     '+choice,'big'),True)
             add(buttons,btn('Alterar',self.choices))
-            submit=add(buttons,btn('Confirmar voto',lambda:self.send(choice),'primary'))
+            submit=add(buttons,btn('Identificar e confirmar',lambda:self.credencial('pin',self.titular,choice),'primary'))
         else:
             for opt,css in zip(VOTOS,['yes','danger','']):
                 w=add(buttons,btn(opt,lambda opt=opt:self.choices(opt),css),True)
@@ -601,7 +725,7 @@ class App:
         self.show()
         self.poll()
 
-    def send(self,choice):
+    def send(self,choice,method,value):
         if not self.client.logado:
             return self.home()
         if self.link and not self.link.valid():
@@ -610,7 +734,7 @@ class App:
         def result(msg):
             self.agenda()
             self.message.set_text(msg)
-        self.work(lambda:self.client.votar(choice),lambda _:self.agenda(),result,'Registrando no SAPL…')
+        self.work(lambda:self.client.votar(choice,method,value),lambda _:self.agenda(),result,'Registrando no SAPL…')
 
 if __name__=='__main__':
     app=App()

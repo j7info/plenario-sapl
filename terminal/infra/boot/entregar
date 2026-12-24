@@ -1,0 +1,25 @@
+#!/bin/sh
+# Type=simple libera o Xorg, mas mantém o Plymouth até o primeiro quadro.
+sinal=/run/plenario-quadro
+if test -f "$sinal"; then
+    # Até 45 segundos em uma partida lenta. O sinal libera a tela imediatamente.
+    tentativas=450
+    while ! test -s "$sinal" && test "$tentativas" -gt 0; do
+        sleep 0.1
+        tentativas=$((tentativas - 1))
+    done
+    if test -s "$sinal"; then
+        if grep -qx ok "$sinal"; then
+            echo 'Login desenhado. Liberando a tela.' >&2
+        else
+            echo 'Reiniciando o vídeo com o driver padrão.' >&2
+        fi
+    else
+        echo 'Transição do quiosque atingiu o limite de espera.' >&2
+    fi
+    "$@"
+    resultado=$?
+    rm -f "$sinal"
+    exit "$resultado"
+fi
+exec "$@"

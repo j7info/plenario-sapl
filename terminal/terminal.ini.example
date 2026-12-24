@@ -1,7 +1,9 @@
 [central]
+# Para descoberta local, substitua o host abaixo por host=auto.
 host=central.invalid
 
 [sapl]
+# url=https://sapl.invalid
 host=sapl.invalid
 # destino=sapl.invalid
 

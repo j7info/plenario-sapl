@@ -1,9 +1,10 @@
-"""Canal independente da cédula do SAPL. Só envia ocupação, sem voto."""
+"""Canal TLS com a Central. O sinal de ocupação nunca inclui o voto."""
 import http.client
 import json
 import os
 import secrets
 import ssl
+import socket
 import subprocess
 from threading import Thread
 import time
@@ -20,9 +21,31 @@ def ocupacao(app):
     return 'ocupado'
 
 
+def destino_central(host):
+    if host=="auto":
+        return "plenario-central.local","plenario-central"
+    return host,host
+
+
+class Canal(http.client.HTTPSConnection):
+    """mDNS localiza o serviço. Somente o certificado da instalação o autentica."""
+    def __init__(self,host,port,**kwargs):
+        self.destino,nome=destino_central(host)
+        super().__init__(nome,port,**kwargs)
+
+    def connect(self):
+        sock=socket.create_connection((self.destino,self.port),self.timeout)
+        try:
+            self.sock=self._context.wrap_socket(sock,server_hostname=self.host)
+        except Exception:
+            sock.close()
+            raise
+
+
 def consulta(body,path="/terminal"):
-    ctx=ssl.create_default_context(cafile=str(CONFIG/'central.crt'))
-    c=http.client.HTTPSConnection(CENTRAL,8443,context=ctx,timeout=5)
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.load_verify_locations(cafile=str(CONFIG/'central.crt'))
+    c=Canal(CENTRAL,8443,context=ctx,timeout=10 if path=='/votar' else 5)
     try:
         key=(CONFIG/'device.key').read_text().strip()
         c.request('POST',path,json.dumps(body),headers={
@@ -125,6 +148,11 @@ class Vinculo:
             elif res.get('code'):
                 self.code=res['code']
         self.update_ui()
+        if getattr(self.app,'frente',None):
+            if not res or not self.valid():
+                self.app.frente.atualizar(self.app.house,self.app.seat,None)
+            elif ticket == self.app.client.ticket and (not ticket or res.get('valid')):
+                self.app.publicar(self.app.pid_publico)
         job=res.get('job')
         if not job or not self.valid():
             return False
@@ -142,8 +170,11 @@ class Vinculo:
         self.running=False
         if self.locked and r.get('execute')==job['id'] and ocupacao(self.app)=='livre':
             if job['action']=='poweroff':
+                aviso=self.app.preparar_desligamento()
                 if subprocess.call(['/usr/bin/sudo','-n','/usr/bin/systemctl','poweroff'])==0:
                     return False
+                if aviso is not None:
+                    aviso.destroy()
                 self.failed=job['id']
             else:
                 if job['action']=='update':

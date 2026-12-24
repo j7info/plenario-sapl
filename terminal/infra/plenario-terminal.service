@@ -1,11 +1,13 @@
 [Unit]
 Description=Plenário - Terminal de votação de treinamento
-After=systemd-user-sessions.service
+After=systemd-user-sessions.service plymouth-quit.service
 StartLimitIntervalSec=60
 StartLimitBurst=6
 
 [Service]
 Type=simple
+StandardOutput=journal
+StandardError=journal
 ExecStart=/opt/plenario-terminal/infra/iniciar
 Restart=always
 RestartSec=3

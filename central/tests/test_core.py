@@ -114,7 +114,7 @@ class Teste(unittest.TestCase):
                 return c.autenticar(db,dict(method=m,value=v),self.token)['ok']
         self.assertFalse(auth("cartao",""))
         self.assertFalse(auth("pin",""))
-        pin=str(secrets.randbelow(1000)+3100)+"78"
+        pin='380'+str(100+secrets.randbelow(900))
         for method,text in (("pin",pin),("senha",secrets.token_urlsafe(16))):
             with c.banco() as db:
                 c.definir_acesso(db,dict(method=method,value=text),"TI")

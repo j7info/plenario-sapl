@@ -1,0 +1,50 @@
+Window.SetBackgroundTopColor(0.035, 0.109, 0.194);
+Window.SetBackgroundBottomColor(0.045, 0.171, 0.265);
+w = Window.GetWidth();
+h = Window.GetHeight();
+esc = w / 1350;
+if (esc > h / 790) esc = h / 790;
+if (esc > 1.35) esc = 1.35;
+cx = w / 2;
+cy = h / 2;
+fun centro(imagem, y, largura, altura) {
+    local.im = Image(imagem).Scale(largura * global.esc, altura * global.esc);
+    local.obj = Sprite(local.im);
+    local.obj.SetPosition(global.cx - local.im.GetWidth()/2, y, 3);
+    return local.obj;
+}
+marca = centro("marca.png", cy - 248 * esc, 166, 166);
+modo = Plymouth.GetMode();
+arquivo = "mensagem.png";
+if (modo == "shutdown") arquivo = "desligar.png";
+if (modo == "reboot") arquivo = "reiniciar.png";
+mensagem = centro(arquivo, cy - 44 * esc, 1200, 190);
+rodape = centro("rodape.png", h - 95 * esc, 1200, 60);
+trilho = centro("trilho.png", cy + 188 * esc, 500, 7);
+barra = Image("progresso.png");
+andamento = Sprite();
+andamento.SetPosition(cx - 250 * esc, cy + 188 * esc, 4);
+anterior = 0;
+fun progresso(duracao, fracao) {
+    if (fracao > 1) fracao = 1;
+    local.novo = Math.Int(500 * global.esc * fracao);
+    if (local.novo <= global.anterior) return;
+    global.anterior = local.novo;
+    global.andamento.SetImage(global.barra.Scale(local.novo, 7 * global.esc));
+}
+fun fim() {
+    progresso(0, 1);
+}
+fase = 0;
+fun atividade() {
+    global.fase += 0.055;
+    local.desvio = 182 * global.esc * Math.Sin(global.fase);
+    global.andamento.SetX(global.cx - 68 * global.esc + local.desvio);
+}
+if (modo == "shutdown" || modo == "reboot") {
+    andamento.SetImage(barra.Scale(136 * esc, 7 * esc));
+    Plymouth.SetRefreshFunction(atividade);
+} else {
+    Plymouth.SetBootProgressFunction(progresso);
+}
+Plymouth.SetQuitFunction(fim);

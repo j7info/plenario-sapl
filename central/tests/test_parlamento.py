@@ -15,7 +15,7 @@ class Parlamento(unittest.TestCase):
         c.DATA=Path(tmp.name)
         c.init()
         self.tokens=[secrets.token_hex(32) for _ in range(2)]
-        self.pin=str(secrets.randbelow(1000)+3100)+'78'
+        self.pin='380'+str(100+secrets.randbelow(900))
         self.ids=[]
         with c.banco() as db:
             for i,key in enumerate(self.tokens):

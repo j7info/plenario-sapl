@@ -1,0 +1,28 @@
+# Votação nominal por PIN em laboratório
+
+O adaptador usa o Django do SAPL 3.1.165-RC5 com PostgreSQL. Chama `votante_status` e `votante_view` e confere o voto antes de concluir a transação. Uma atualização do SAPL exige revalidar a compatibilidade.
+
+## Preparação pela TI
+
+1. Confira mandato, conta ativa comum, permissão `parlamentares.can_vote` e vínculo individual Votante nos dois sentidos.
+2. Crie fora do repositório a lista aprovada `vinculos.json`. Use o ID do parlamentar como chave textual e um array com ID do vínculo, ID do usuário e nome parlamentar. Exemplo fictício `{"501":[71,82,"Teste A"]}`. Sincronizar a lista na Central não altera essa autorização. Revise a lista no servidor do SAPL e reinicie o adaptador se houver mudança.
+3. Provisione certificados exclusivos com usos de servidor e cliente. O SAN do servidor deve corresponder ao endereço usado pela Central. No diretório privado `voto` dentro de `PLENARIO_DATA` instale `client.key`, `client.crt` e `server.crt`. Mantenha cada chave privada só em sua origem. Use diretórios 0700 e chaves 0600.
+4. No ambiente Django de teste, coloque `sapl_pin.py`, `server.key`, `server.crt`, `client.crt` e `vinculos.json` em diretório reservado fora da raiz pública. Execute o script com o Python do SAPL, a partir da pasta de `manage.py`. O processo inicial lê os arquivos como root e passa a usar UID e GID 65534. O diretório `data` deve existir e ficar fora da área pública. Publique o socket Unix `data/plenario-pin.sock` exclusivamente na rede de treinamento com proxy TCP transparente, sem encerrar o TLS. Restrinja a origem à Central.
+5. Configure `PLENARIO_VOTO_HOST` na Central com o nome ou IP privado do servidor, sem esquema. A porta de destino é 8443. Reinicie a Central e faça novo login. Mantenha o perfil legado de votação desativado em novas instalações. Se desativar o conector, verifique também se o perfil legado está desligado.
+6. Com dados fictícios, verifique ausência, presença, mudança da chamada, duplicidade, perda da sessão e a auditoria do SAPL. A Mesa continua responsável pela chamada, pelo encerramento e pelo resultado.
+
+## Presença e confirmação do voto
+
+- A autorização de escrita depende de TLS mútuo e da lista aprovada de vínculos. A instalação deste adaptador delega à Central o lançamento de presença para esses perfis. A permissão de voto isolada não dá ao usuário acesso à edição da lista da Mesa.
+- A administração seleciona uma das sessões de hoje iniciadas e abertas no SAPL, até 20 opções. O conector verifica a data local do SAPL, o estado da sessão, o titular ativo, o vínculo e o mandato vigente. O login antes da seleção não é processado retroativamente. Encerrar a coleta não finaliza a sessão legislativa. A seleção permanece até ser alterada ou encerrada. Uma sessão antiga ou finalizada não aceita registros.
+- A Central confirma o login individual e solicita uma presença por parlamentar e sessão. O conector usa `SessaoPlenariaPresenca.objects.get_or_create` em transação. A troca de terminal e a saída preservam o registro. O histórico da Central informa horário, terminal e IDs. Uma falha de comunicação deixa a confirmação pendente de conferência. Não há reenvio automático.
+- A Mesa continua responsável pelo quórum, saídas e pela lista `PresencaOrdemDia`. Não salvar uma tela antiga de edição de presenças sobre registros novos. Recarregar a lista antes de qualquer intervenção manual. O resumo nativo está em `/relatorios/{id}/sessao-plenaria-pdf`. A lista de presença não prova permanência nem substitui assinatura por si só.
+- A Central exige, em cada envio, PIN ou leitura de cartão do titular da sessão ativa. A consulta de pauta não serve como confirmação. O conector só recebe a identidade validada e os campos necessários à operação. PIN e código de cartão não vão ao SAPL. Cinco erros consecutivos bloqueiam o acesso individual por cinco minutos.
+- Em laboratório, use apenas cartões próprios de teste com leitor USB em modo teclado e código alfanumérico de 8 a 64 caracteres. A Central guarda um verificador derivado e impede duplicidade. Um código estático pode ser copiado. O modo teclado não prova origem física, posse legítima ou presença contínua. Não usar cartão bancário. O cartão simulado do perfil legado não satisfaz a confirmação. Biometria depende de equipamento, integração e homologação.
+- Ensaie em sessão fictícia sem votação real. Confira um registro após dois logins em terminais diferentes, a ausência de entrada automática na Ordem do Dia e o resumo em PDF. Teste cancelamento, credencial divergente, mudança de chamada e perda de comunicação. Não libere uso oficial sem revisão regimental e validação institucional.
+
+## Limites de confiança
+
+O SAPL não valida diretamente o PIN. A Central valida o PIN ou cartão e a sessão do terminal e atesta a identidade pelo canal autenticado. O adaptador confere essa identidade com a lista aprovada e com o cadastro vivo. Ele monta uma requisição Django interna com o usuário individual, sem login web nem senha de parlamentar. O IP registrado é o do adaptador local. A auditoria atribui o voto à conta vinculada, mas não comprova, por si só, quem digitou o PIN. Quem controlar o serviço da Central ou redefinir um PIN poderá assumir aquela identidade. A escolha transita pela memória da Central. Use apenas em treinamento, sem votações secretas.
+
+O adaptador exige uma única chamada nominal e bloqueia repetição pelo terminal. A revisão usa `xmin` da linha do item de pauta. A leitura de status pode recuperar uma confirmação tardia. O aplicativo não repete o envio automaticamente. Se persistir a dúvida, confira o registro no SAPL com a Mesa. O controle de duplicidade aqui não altera a política de edição de outras telas nativas do SAPL.

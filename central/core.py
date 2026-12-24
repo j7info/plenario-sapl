@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 DATA = Path(os.environ.get("PLENARIO_DATA", str(Path.home()/".local/share/plenario")))
+CONECTOR=os.getenv('PLENARIO_VOTO_HOST','')
 ONLINE = 35
 TTL = 45
 COMMANDS = {"poweroff": "Desligar", "restart": "Reabrir aplicativo", "update": "Atualizar aplicativo"}
@@ -82,12 +83,19 @@ def init():
         CREATE TABLE IF NOT EXISTS members(
           id INTEGER PRIMARY KEY, name TEXT NOT NULL, active INTEGER NOT NULL,
           pin TEXT DEFAULT '', attempts INTEGER DEFAULT 0, blocked INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS cards(member INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE);
         CREATE TABLE IF NOT EXISTS logins(
           member INTEGER PRIMARY KEY, device TEXT UNIQUE NOT NULL, ticket TEXT UNIQUE NOT NULL,
           boot TEXT NOT NULL, expires INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS config(k TEXT PRIMARY KEY, v TEXT);
         """)
         db.execute("BEGIN IMMEDIATE")
+        if 'ip' not in {r[1] for r in db.execute('PRAGMA table_info(devices)')}:
+            db.execute("ALTER TABLE devices ADD COLUMN ip TEXT NOT NULL DEFAULT ''")
+        if 'por_cartao' not in {r[1] for r in db.execute('PRAGMA table_info(logins)')}:
+            db.execute('ALTER TABLE logins ADD COLUMN por_cartao INTEGER NOT NULL DEFAULT 0')
+        if 'por_pin' not in {r[1] for r in db.execute('PRAGMA table_info(logins)')}:
+            db.execute('ALTER TABLE logins ADD COLUMN por_pin INTEGER NOT NULL DEFAULT 0')
         for dev in db.execute("SELECT id,seat FROM devices WHERE status='active' ORDER BY rowid").fetchall():
             if not re.fullmatch(r'Terminal [0-9]{2,4}',dev['seat']):
                 db.execute("UPDATE devices SET seat=? WHERE id=?",(proximo(db),dev['id']))
@@ -228,7 +236,7 @@ def operacao(db, d, actor):
     log(db,f'{dev["seat"]} · {COMMANDS[kind]} solicitado.',actor)
 
 
-def heartbeat(db, d, token):
+def heartbeat(db, d, token, peer=""):
     now=int(time.time())
     require(re.fullmatch("[0-9a-f]{64}",token),"Credencial inválida.",403)
     key=digest(token)
@@ -239,10 +247,12 @@ def heartbeat(db, d, token):
         db.execute("DELETE FROM devices WHERE status='pending' AND until<=?",(now,))
         require(db.execute("SELECT count(*) FROM devices WHERE status='pending'").fetchone()[0]<64,
                 "Limite de cadastros pendentes.",429)
-        db.execute("INSERT INTO devices(id,token,code,until,name,status) VALUES(?,?,?,?,?,'pending')",
-                   (key[:24],key,digest(code),now+600,name))
+        db.execute("INSERT INTO devices(id,token,code,until,name,ip,seen,status) VALUES(?,?,?,?,?,?,?,'pending')",
+                   (key[:24],key,digest(code),now+600,name,peer,now))
         return {"status":"pending","code":code}
     require(hmac.compare_digest(dev["token"],key),"Credencial inválida.",403)
+    if dev["status"]=="pending":
+        db.execute("UPDATE devices SET ip=?,seen=? WHERE id=?",(peer,now,dev["id"]))
     if dev["status"]!="active":
         if dev["status"]=="pending" and d.get("request_code"):
             code=secrets.token_hex(5).upper()
@@ -271,8 +281,8 @@ def heartbeat(db, d, token):
             all(re.fullmatch(VERSION,v) for v in [version]+available))
     if now-dev["seen"]>ONLINE:
         log(db,dev["name"]+" ("+dev["seat"]+") ficou online.")
-    db.execute("""UPDATE devices SET seen=?,state=?,person=?,version=?,available=?,boot=?,synced=?
-                  WHERE id=?""",(now,state,person,version,",".join(available),boot,
+    db.execute("""UPDATE devices SET seen=?,state=?,person=?,version=?,available=?,boot=?,ip=?,synced=?
+                  WHERE id=?""",(now,state,person,version,",".join(available),boot,peer,
                   str(d.get("seat",""))[:40],dev["id"]))
     expirar(db,now)
     response={"status":"active","seat":dev["seat"],"profile":perfil(db),
@@ -317,7 +327,7 @@ def resumo(db,a):
     expirar(db,now)
     devices=[]
     for row in db.execute("SELECT * FROM devices WHERE status='active' ORDER BY seat"):
-        dev={k:row[k] for k in ("id","name","seat","state","seen","version","synced")}
+        dev={k:row[k] for k in ("id","name","seat","state","seen","version","synced","ip")}
         dev["online"]=now-row["seen"]<=ONLINE
         dev["person"]=row["person"] if dev["online"] else ""
         dev["available"]=[x for x in row["available"].split(",") if x and x!=dev["version"]]
@@ -327,8 +337,14 @@ def resumo(db,a):
         devices.append(dev)
     admins=[dict(x) for x in db.execute("SELECT name,role,active FROM admins ORDER BY name")] if a["role"]=="admin" else []
     methods={k:bool(config(db,k)) for k in ("pin","senha","cartao")}
-    return dict(members=membros(db) if a["role"]=="admin" else [],next=proximo(db),
+    pending=[]
+    if a["role"]=="admin":
+        pending=[dict(x) for x in db.execute(
+            "SELECT name,ip FROM devices WHERE status='pending' AND until>? AND seen>=? ORDER BY name",
+            (now,now-ONLINE))]
+    return dict(pending=pending,integrado=bool(CONECTOR),members=membros(db) if a["role"]=="admin" else [],next=proximo(db),
                 roster=int(config(db,"roster","0")),methods=methods,user=a["name"],role=a["role"],devices=devices,admins=admins,profile=perfil(db),
+                presenca=json.loads(config(db,"presenca") or "null"),
                 sapl=json.loads(config(db,"sapl","{}")),
                 events=[dict(x) for x in db.execute("SELECT * FROM events ORDER BY rowid DESC LIMIT 100")])
 
@@ -403,6 +419,7 @@ def importar(db,ativos,actor):
     for row in db.execute("SELECT id FROM members WHERE active").fetchall():
         if row[0] not in ativos:
             invalidar(db,row[0])
+            db.execute("DELETE FROM cards WHERE member=?",(row[0],))
             db.execute("UPDATE members SET active=0,pin='',attempts=0,blocked=0 WHERE id=?",(row[0],))
     for pid,nome in ativos.items():
         db.execute("""INSERT INTO members(id,name,active) VALUES(?,?,1)
@@ -417,11 +434,14 @@ def importar(db,ativos,actor):
 
 def membros(db,enabled_only=False):
     result=[]
+    cards={x[0] for x in db.execute('SELECT member FROM cards')} if CONECTOR else set()
     for row in db.execute("SELECT id,name,pin!='' AS enabled FROM members WHERE active ORDER BY name COLLATE NOCASE,id"):
         native=row['id']==ENSAIO and ensaio_ativo(db)
         enabled=bool(config(db,'pin') if native else row['enabled'])
         if not enabled_only or enabled:
             result.append(dict(id=row['id'],name=row['name'],enabled=enabled,native=native))
+            if row['id'] in cards:
+                result[-1]['card']=True
     return result
 
 
@@ -437,9 +457,58 @@ def pin_individual(db,pid,value,actor):
         validar_pin(value)
         salt=secrets.token_bytes(16)
         encoded=salt.hex()+":"+password(value,salt).hex()
+    if not encoded:
+        db.execute("DELETE FROM cards WHERE member=?",(pid,))
     db.execute("UPDATE members SET pin=?,attempts=0,blocked=0 WHERE id=?",(encoded,pid))
     invalidar(db,pid)
     log(db,f"PIN {'definido' if value else 'desativado'} · SAPL #{pid}.",actor)
+
+
+def cartao_individual(db,pid,value,actor):
+    require(CONECTOR and type(pid) is int and pid!=ENSAIO and isinstance(value,str))
+    require(db.execute("SELECT 1 FROM members WHERE id=? AND active AND pin!=''",(pid,)).fetchone(),
+            'Ative o PIN de contingência antes de vincular o cartão.')
+    if value:
+        require(re.fullmatch('[A-Za-z0-9]{8,64}',value),'Use o leitor do cartão de treinamento.')
+        if not config(db,'card_salt'):
+            save(db,'card_salt',secrets.token_hex(16))
+        code=password(value,bytes.fromhex(config(db,'card_salt'))).hex()
+        require(not db.execute('SELECT 1 FROM cards WHERE code=? AND member!=?',(code,pid)).fetchone(),
+                'Cartão já vinculado a outra pessoa.')
+        db.execute('INSERT INTO cards VALUES(?,?) ON CONFLICT(member) DO UPDATE SET code=excluded.code',(pid,code))
+    else:
+        db.execute('DELETE FROM cards WHERE member=?',(pid,))
+    invalidar(db,pid)
+    log(db,f"Cartão {'vinculado' if value else 'revogado'} · SAPL #{pid}.",actor)
+
+
+def conferir_credencial(db,row,method,value,token):
+    pid=row['id']
+    if pid==ENSAIO and ensaio_ativo(db) and method!='leitor':
+        return autenticar(db,dict(method=method,value=value),token)
+    denied=dict(ok=False,msg='Acesso inválido.')
+    if not row['pin'] or method not in ('pin','leitor'):
+        return denied
+    now=int(time.time())
+    if row['blocked']>now:
+        return dict(ok=False,msg='Aguarde cinco minutos e tente novamente.')
+    require(isinstance(value,str) and len(value)<=96)
+    if method=='leitor':
+        card=db.execute('SELECT code FROM cards WHERE member=?',(pid,)).fetchone()
+        if not CONECTOR or not card or not re.fullmatch('[A-Za-z0-9]{8,64}',value):
+            return denied
+        salt,expected=config(db,'card_salt'),card[0]
+    else:
+        salt,expected=row['pin'].split(':')
+    if not hmac.compare_digest(password(value,bytes.fromhex(salt)).hex(),expected):
+        n=row['attempts']+1
+        db.execute('UPDATE members SET attempts=?,blocked=? WHERE id=?',(n%5,now+300 if n>=5 else 0,pid))
+        if n>=5:
+            log(db,f'Acesso bloqueado por cinco minutos · SAPL #{pid}.')
+            return dict(ok=False,msg='Limite atingido. Aguarde cinco minutos.')
+        return denied
+    db.execute('UPDATE members SET attempts=0,blocked=0 WHERE id=?',(pid,))
+    return dict(ok=True)
 
 
 def identificar(db,d,token):
@@ -448,43 +517,29 @@ def identificar(db,d,token):
             "Terminal sem autorização.",403)
     method=d["method"]
     pid=d.get("pid")
-    require(type(pid) is int and method in ('pin','senha','cartao'))
+    require(type(pid) is int and method in ('pin','senha','cartao','leitor'))
     row=db.execute("SELECT * FROM members WHERE active AND id=?",(pid,)).fetchone()
     denied=dict(ok=False,msg="Acesso inválido.")
     if not row:
         return denied
     now=int(time.time())
     native=pid==ENSAIO and ensaio_ativo(db)
-    if native:
-        result=autenticar(db,d,token)
-        if not result["ok"]:
-            return result
-    else:
-        if not row["pin"] or method!="pin":
-            return denied
-        if row["blocked"]>now:
-            return dict(ok=False,msg="Aguarde cinco minutos e tente novamente.")
-        value=d.get("value")
-        require(isinstance(value,str) and len(value)<=96)
-        salt,expected=row["pin"].split(":")
-        if not hmac.compare_digest(password(value,bytes.fromhex(salt)).hex(),expected):
-            n=row["attempts"]+1
-            db.execute("UPDATE members SET attempts=?,blocked=? WHERE id=?",(n%5,now+300 if n>=5 else 0,pid))
-            if n>=5:
-                log(db,f"PIN bloqueado por cinco minutos · SAPL #{pid}.")
-                return dict(ok=False,msg="Limite atingido. Aguarde cinco minutos.")
-            return denied
-        db.execute("UPDATE members SET attempts=0,blocked=0 WHERE id=?",(pid,))
+    result=conferir_credencial(db,row,method,d.get('value'),token)
+    if not result["ok"]:
+        return result
+    individual=method in ("pin","leitor")
     # A transação BEGIN IMMEDIATE serializa duas entradas simultâneas para a mesma pessoa.
     old=db.execute("SELECT seat FROM devices JOIN logins ON device=id WHERE member=?",(pid,)).fetchone()
     invalidar(db,pid)
     db.execute("DELETE FROM logins WHERE device=?",(dev["id"],))
     key=secrets.token_urlsafe(32)
-    db.execute("INSERT INTO logins VALUES(?,?,?,?,?)",(pid,dev["id"],digest(key),dev["boot"],now+PRAZO))
+    db.execute("INSERT INTO logins(member,device,ticket,boot,expires,por_pin,por_cartao) VALUES(?,?,?,?,?,?,?)",
+               (pid,dev["id"],digest(key),dev["boot"],now+PRAZO,int(method=="pin"),int(method=="leitor")))
     db.execute("UPDATE devices SET state='autenticado',person=? WHERE id=?",(row["name"],dev["id"]))
     if old and old[0]!=dev['seat']:
         log(db,f"Sessão transferida de {old[0]} para {dev['seat']}.")
-    return dict(ok=True,session=key,name=row["name"],native=native)
+    return dict(ok=True,session=key,name=row["name"],native=native and not CONECTOR,
+                integrado=bool(CONECTOR) and individual)
 
 
 def validar(db,d,token,sair=False):
